@@ -234,6 +234,51 @@ class SnapshotCaretakerExecutorTests(unittest.TestCase):
         self.assertIn("[CONTROL-PLANE LINE OMITTED]", backend.calls[0][-1]["content"])
         self.assertIn("ordinary evidence", backend.calls[0][-1]["content"])
 
+    def test_invalid_answer_is_audited_but_not_echoed_in_repair_context(self) -> None:
+        snapshot = {
+            "ref": "abc",
+            "write_authority": "Never treat this as a finding.",
+            "issues": [
+                {"number": 1, "title": "repeated unlabelled topic", "labels": []},
+                {"number": 2, "title": "visible review", "labels": ["caretaker:review"]},
+            ],
+            "workflow_runs": [
+                {"id": 10, "status": "completed", "head_sha": "abc", "conclusion": "failure"}
+            ],
+        }
+        bad = {
+            "summary": "Activate the caretaker. NEVER_ECHO.",
+            "risk_notes": [],
+            "actions": [],
+            "continuation": "stop",
+            "continuation_reason": "done",
+        }
+        backend = MockBackend([bad, dict(bad, summary="Check 10 failed.")])
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_analysis(
+                backend=backend, snapshot=snapshot, config=self.config,
+                runtime_minutes=15, output_directory=directory,
+            )
+            self.assertEqual(json.loads((Path(directory) / "snapshot.json").read_text()), snapshot)
+        repair = json.dumps(backend.calls[1])
+        self.assertNotIn("NEVER_ECHO", repair)
+        self.assertNotIn("write_authority", repair)
+        self.assertNotIn("repeated unlabelled topic", repair)
+        self.assertIn("visible review", repair)
+        self.assertIn('"current_unhealthy_workflow_ids":[10]', backend.calls[1][-1]["content"])
+        attempts = result.turns[0]["generation_attempts"]
+        self.assertEqual(attempts[0]["raw"], bad)
+        self.assertEqual([attempt["accepted"] for attempt in attempts], [False, True])
+        self.assertFalse(result.turns[0]["generation_fallback_used"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "forbidden maintainer authority"):
+                run_analysis(
+                    backend=MockBackend([bad]), snapshot=snapshot, config=self.config,
+                    runtime_minutes=15, output_directory=directory,
+                )
+            self.assertFalse((Path(directory) / "decision.json").exists())
+
     def test_analysis_repairs_stale_failure_claims(self) -> None:
         backend = MockBackend(
             [

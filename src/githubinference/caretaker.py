@@ -11,6 +11,7 @@ from .config import CaretakerConfig
 from .deadline import Deadline
 from .policy import (
     current_failed_workflows,
+    current_workflow_runs,
     decision_mentions_failure,
     decision_requests_authority,
     is_protected_path,
@@ -220,18 +221,21 @@ def _ask_for_valid_decision(
                 }
             )
             if attempt == 0:
-                repair_messages.extend(
-                    [
-                        {
-                            "role": "assistant",
-                            "content": json.dumps(raw, separators=(",", ":"))[:12000],
-                        },
-                        {
-                            "role": "user",
-                            "content": f"The JSON failed deterministic validation: {exc}. Return corrected JSON only.",
-                        },
-                    ]
-                )
+                # Never feed the rejected text (or a model-controlled field name
+                # from a parser exception) back to the model as an example.
+                problem = "invalid decision shape"
+                if str(exc).startswith("decision mentions forbidden"):
+                    problem = "forbidden maintainer authority"
+                elif str(exc).startswith("decision contradicts trusted"):
+                    problem = "contradiction of trusted exact-ref workflow health"
+                repair_messages[-1] = {
+                    "role": "user",
+                    "content": messages[-1]["content"]
+                    + f"\nYour previous answer was discarded: {problem}. "
+                    "Return fresh JSON. Report only the listed run IDs and their "
+                    "observed results, not speculative causes. If no new finding "
+                    "is supported, use empty actions and risk_notes and stop.",
+                }
     if not generation_actions:
         fallback = Decision(
             summary=(
@@ -293,6 +297,8 @@ def _trusted_decision_constraints(
         + serialized_facts
         + "\n</trusted_runtime_constraints>\n"
         "Discuss only concrete repository defects supported by exact current evidence. "
+        "Run results alone do not establish a cause. Do not open duplicate issues. "
+        "The visible issues and pull requests are limited to labelled review targets. "
         "Never discuss control-plane topics. Older workflow outcomes are not current "
         "defects. This is a bounded view: omitted or truncated files are not evidence "
         "that repository files or functionality are missing. If no permitted action remains, "
@@ -309,18 +315,22 @@ def _model_visible_snapshot(value: Any, config: CaretakerConfig) -> Any:
     if isinstance(value, list):
         return [_model_visible_snapshot(item, config) for item in value]
     if isinstance(value, dict):
-        ref = value.get("ref")
         visible: dict[str, Any] = {}
         for key, item in value.items():
-            if key == "workflow_runs" and isinstance(item, list):
-                if isinstance(ref, str) and ref:
-                    item = [
-                        run
-                        for run in item
-                        if isinstance(run, dict) and run.get("head_sha") == ref
-                    ]
-                else:
-                    item = []
+            if key == "write_authority":
+                continue
+            if key == "workflow_runs":
+                item = list(current_workflow_runs(value))
+            if key in ("issues", "pull_requests") and isinstance(item, list):
+                # The original snapshot remains intact for the execution gate.
+                # Unlabelled, repeated issue bodies are not review requests.
+                reviewable = reviewable_numbers(value, config.review_label)
+                item = [
+                    entry for entry in item
+                    if isinstance(entry, dict)
+                    and isinstance(entry.get("number"), int)
+                    and entry["number"] in reviewable
+                ]
             if key == "files" and isinstance(item, list):
                 item = [
                     entry

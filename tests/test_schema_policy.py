@@ -90,6 +90,41 @@ class SchemaPolicyTests(unittest.TestCase):
                 self.config, allowed_actions=frozenset({"unsupported"})
             )
 
+    def test_only_supersede_matching_completed_scheduled_workflows(self) -> None:
+        run = {
+            "id": 101, "head_sha": "a", "status": "completed", "event": "schedule",
+            "workflow_id": 7, "head_branch": "main", "run_number": 10, "conclusion": "failure",
+        }
+        snapshot = {"ref": "a", "workflow_runs": [
+            dict(run, id=102, run_number=11, conclusion="success"),
+            run,
+            dict(run, id=103, run_number=12, status="in_progress", conclusion=None),
+            dict(run, id=104, workflow_id=8),
+            dict(run, id=105, event="workflow_dispatch"),
+            dict(run, id=106, head_branch="other"),
+            dict(run, id=107, workflow_id=None),
+            dict(run, id=108, head_sha="old"),
+        ]}
+        self.assertEqual([item["id"] for item in current_failed_workflows(snapshot)], [104, 105, 106, 107])
+        snapshot["workflow_runs"][0]["conclusion"] = "skipped"
+        self.assertIn(run, current_failed_workflows(snapshot))
+
+    def test_duplicate_open_issue_is_rejected_even_without_review_label(self) -> None:
+        decision = parse_decision(
+            {
+                "summary": "Check the build.",
+                "risk_notes": [],
+                "actions": [{"type": "open_issue", "title": "Build   error", "body": "Observed."}],
+                "continuation": "stop",
+                "continuation_reason": "done",
+            },
+            self.config,
+        )
+        snapshot = {"issues": [{"title": "BUILD error", "labels": []}]}
+        verdict, = validate_decision(decision, self.config, snapshot)
+        self.assertFalse(verdict.accepted)
+        self.assertIn("already", verdict.reason)
+
     def test_reviews_require_label_and_duplicate_targets_are_rejected(self) -> None:
         decision = parse_decision(
             {
