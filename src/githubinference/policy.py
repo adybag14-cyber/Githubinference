@@ -93,6 +93,8 @@ def validate_decision(
                 accepted, reason = False, "new issue budget exceeded"
             elif not action.payload["title"]:
                 accepted, reason = False, "issue title is empty"
+            elif _existing_issue_title(action.payload["title"], snapshot):
+                accepted, reason = False, "an open issue already has this title"
             elif requests_authority(
                 f"{action.payload['title']}\n{action.payload['body']}"
             ):
@@ -271,24 +273,61 @@ def model_candidate_repositories(snapshot: dict[str, Any]) -> set[str]:
     }
 
 
-def current_failed_workflows(snapshot: dict[str, Any]) -> tuple[dict[str, Any], ...]:
+def _existing_issue_title(title: str, snapshot: dict[str, Any]) -> bool:
+    issues = snapshot.get("issues")
+    if not isinstance(issues, list):
+        return False
+    target = title.casefold().split()
+    return any(
+        isinstance(item, dict)
+        and isinstance(item.get("title"), str)
+        and item["title"].casefold().split() == target
+        for item in issues
+    )
+
+
+def current_workflow_runs(snapshot: dict[str, Any]) -> tuple[dict[str, Any], ...]:
+    """Keep exact-ref evidence; only supersede a completed scheduled run
+    with a newer, conclusive run of the same workflow on the same branch.
+    Dispatches may have different inputs even when their names match.
+    """
     ref = snapshot.get("ref")
-    if not isinstance(ref, str) or not ref:
+    runs = snapshot.get("workflow_runs")
+    if not isinstance(ref, str) or not ref or not isinstance(runs, list):
         return ()
-    workflow_runs = snapshot.get("workflow_runs", [])
-    if not isinstance(workflow_runs, list):
-        return ()
-    failures: list[dict[str, Any]] = []
-    for item in workflow_runs:
+    current = [
+        item for item in runs
+        if isinstance(item, dict) and item.get("head_sha") == ref
+    ]
+    latest: dict[tuple[int, str], int] = {}
+    scheduled: dict[int, tuple[int, str]] = {}
+    for index, item in enumerate(current):
+        workflow, branch = item.get("workflow_id"), item.get("head_branch")
+        run = item.get("run_number")
         if (
-            isinstance(item, dict)
-            and item.get("head_sha") == ref
+            item.get("event") == "schedule"
             and item.get("status") == "completed"
-            and item.get("conclusion")
-            not in {"success", "skipped", "neutral", None, ""}
+            and item.get("conclusion") in ("success", "failure", "timed_out")
+            and type(workflow) is int
+            and type(run) is int
+            and type(item.get("id")) is int
+            and isinstance(branch, str) and branch
         ):
-            failures.append(item)
-    return tuple(failures)
+            key = (workflow, branch)
+            latest[key] = max(run, latest.get(key, run))
+            scheduled[index] = key
+    return tuple(
+        item for index, item in enumerate(current)
+        if index not in scheduled or latest[scheduled[index]] == item["run_number"]
+    )
+
+
+def current_failed_workflows(snapshot: dict[str, Any]) -> tuple[dict[str, Any], ...]:
+    return tuple(
+        item for item in current_workflow_runs(snapshot)
+        if item.get("status") == "completed"
+        and item.get("conclusion") not in ("success", "skipped", "neutral", None, "")
+    )
 
 
 def decision_requests_authority(decision: Decision) -> bool:

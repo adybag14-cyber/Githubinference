@@ -17,7 +17,7 @@ The split is important: prompt instructions are defense in depth, but GitHub per
 2. The read-only job checks out a fixed commit.
 3. Snapshot collection reads bounded UTF-8 source/document files, recent GitHub state, old subagent results, and optional model-scout metadata. Obvious credential patterns are redacted.
 4. A SHA256-verified GGUF is loaded by a pinned llama.cpp release bound to loopback.
-5. The model produces a strict JSON decision. One correction attempt is allowed for malformed JSON.
+5. The model receives review-labelled issues and PRs, not the body of every unrelated open issue. The full bounded snapshot is retained for audit and for rejecting duplicate open-issue titles. For scheduled runs on one exact commit, branch and workflow ID, a later conclusive run number supersedes an earlier result; dispatches, incomplete runs, other branches and records with missing identifiers cannot suppress that evidence. The model produces a strict JSON decision. A single correction attempt receives a fixed diagnostic, never a copy of the rejected output or untrusted parser text. If both attempts are invalid and actions are possible, analysis fails; the apply job cannot run.
 6. Each turn is policy-validated and the cumulative action budget is enforced.
 7. `decision.json`, `analysis.json`, and `snapshot.json` become an immutable workflow artifact.
 8. A separate apply job re-parses and re-validates the decision. If `CARETAKER_WRITE_ENABLED` is false, it writes only an audit artifact.

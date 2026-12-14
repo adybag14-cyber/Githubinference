@@ -96,6 +96,8 @@ class GitHubClient:
             {
                 "id": item.get("id"),
                 "name": str(item.get("name", ""))[:200],
+                "workflow_id": item.get("workflow_id"),
+                "run_number": item.get("run_number"),
                 "event": str(item.get("event", ""))[:80],
                 "status": str(item.get("status", ""))[:80],
                 "conclusion": str(item.get("conclusion", ""))[:80],
